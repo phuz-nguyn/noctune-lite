@@ -336,8 +336,91 @@
   .pl-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
     margin-top: 10px;
+  }
+
+  .group-card {
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    background: rgba(255, 255, 255, 0.025);
+    overflow: hidden;
+  }
+
+  .group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 10px;
+    background: #131b2e;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .group-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .group-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .group-badge {
+    font-size: 9.5px;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid rgba(237, 208, 116, 0.35);
+    flex-shrink: 0;
+  }
+
+  .group-badge.single {
+    background: rgba(56, 189, 248, 0.14);
+    color: #7dd3fc;
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .group-name {
+    font-size: 12.5px;
+    font-weight: 800;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .group-sub {
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .group-chevron {
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .group-tracks {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+  }
+
+  .group-card.collapsed .group-tracks {
+    display: none;
   }
 
   .track-row {
@@ -623,7 +706,7 @@
         </div>
         <div class="tune-row">
           <span class="tune-label">Độ vang</span>
-          <input type="range" id="reverbSlider" min="0" max="80" step="1" value="16">
+          <input type="range" id="reverbSlider" min="0" max="90" step="1" value="16">
           <span class="tune-val" id="reverbVal">16%</span>
         </div>
         <div class="tune-row">
@@ -713,6 +796,7 @@ const PRESETS = [
   { id: 'studio', name: '🎙️ Phòng thu (mặc định)', desc: 'Vang nhẹ, sạch tự nhiên', vals: { reverb: 16, room: 1.8, bass: 0, treble: 0, lpf: 18000, speed: 1.00, pitchUnlocked: false } },
   { id: 'original', name: '🎧 Nguyên bản', desc: 'Không vang, âm gốc', vals: { reverb: 0, room: 1.0, bass: 0, treble: 0, lpf: 18000, speed: 1.00, pitchUnlocked: false } },
   { id: 'slowed', name: '🌙 Slowed nhẹ', desc: 'Chậm êm, trầm ấm', vals: { reverb: 26, room: 2.0, bass: 3, treble: -1, lpf: 9200, speed: 0.88, pitchUnlocked: true } },
+  { id: '3am', name: '🌌 Đêm sâu 3h', desc: 'Trầm, rất chậm, vang sâu', vals: { reverb: 65, room: 2.4, bass: 6, treble: -4, lpf: 4200, speed: 0.76, pitchUnlocked: true } },
   { id: 'rain_night', name: '🌧️ Đêm vang sâu', desc: 'Slowed + Reverb', vals: { reverb: 42, room: 2.4, bass: 4, treble: -3, lpf: 6200, speed: 0.84, pitchUnlocked: true } },
   { id: 'lofi', name: '☕ Lo-fi ấm áp', desc: 'Mềm mại, dịu tai', vals: { reverb: 20, room: 1.6, bass: 3, treble: -3, lpf: 5200, speed: 0.94, pitchUnlocked: true } },
   { id: 'concert', name: '🎻 Phòng hòa nhạc', desc: 'Thoáng rộng, giàu vang', vals: { reverb: 38, room: 2.4, bass: 2, treble: 1, lpf: 14500, speed: 1.00, pitchUnlocked: false } },
@@ -740,7 +824,174 @@ const state = {
 
 const audioEl = document.getElementById('audioEl');
 let playlist = [];
+let playbackOrder = []; // indices into playlist, sorted by Album/Single + disc + track
+let expandedGroups = {};
 let currentIdx = -1;
+
+// --- Lightweight ID3v2 + filename metadata parser (zero external libs, low RAM for J7 Prime) ---
+function synchsafeToInt(b0, b1, b2, b3) {
+  return ((b0 & 0x7f) << 21) | ((b1 & 0x7f) << 14) | ((b2 & 0x7f) << 7) | (b3 & 0x7f);
+}
+
+function cleanStr(s) {
+  return (s || '').replace(/\u0000/g, '').trim();
+}
+
+function parseSlashNum(s) {
+  const m = String(s || '').match(/\d+/);
+  return m ? parseInt(m[0], 10) : null;
+}
+
+function decodeTextBytes(bytes, enc) {
+  try {
+    if (enc === 1 || enc === 2) return new TextDecoder(enc === 2 ? 'utf-16be' : 'utf-16').decode(bytes);
+    if (enc === 3) return new TextDecoder('utf-8').decode(bytes);
+    return new TextDecoder('iso-8859-1').decode(bytes);
+  } catch (e) {
+    try { return new TextDecoder('utf-8').decode(bytes); } catch (e2) { return ''; }
+  }
+}
+
+function parseID3v2Lite(buffer) {
+  if (!buffer || buffer.byteLength < 10) return null;
+  const view = new DataView(buffer);
+  if (view.getUint8(0) !== 0x49 || view.getUint8(1) !== 0x44 || view.getUint8(2) !== 0x33) return null;
+  const ver = view.getUint8(3), flags = view.getUint8(5);
+  const tagSize = synchsafeToInt(view.getUint8(6), view.getUint8(7), view.getUint8(8), view.getUint8(9));
+  let offset = 10;
+  const limit = Math.min(buffer.byteLength, 10 + tagSize);
+  if ((flags & 0x40) && offset + 4 <= limit) {
+    const ext = ver === 4 ? synchsafeToInt(view.getUint8(offset), view.getUint8(offset + 1), view.getUint8(offset + 2), view.getUint8(offset + 3)) : view.getUint32(offset);
+    offset += ver === 4 ? ext : ext + 4;
+  }
+  const out = {};
+  const bytes = new Uint8Array(buffer);
+  while (offset + (ver === 2 ? 6 : 10) <= limit) {
+    let id = '', size = 0, hl = 10;
+    if (ver === 2) {
+      hl = 6;
+      id = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2]);
+      size = (bytes[offset + 3] << 16) | (bytes[offset + 4] << 8) | bytes[offset + 5];
+    } else {
+      id = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+      size = ver === 4 ? synchsafeToInt(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]) : view.getUint32(offset + 4);
+    }
+    if (!/^[A-Z0-9]{3,4}$/.test(id) || size <= 0 || offset + hl + size > limit) break;
+    const fb = bytes.subarray(offset + hl, offset + hl + size);
+    if (id === 'TIT2' || id === 'TT2') out.title = cleanStr(decodeTextBytes(fb.subarray(1), fb[0]));
+    else if (id === 'TPE1' || id === 'TP1') out.artist = cleanStr(decodeTextBytes(fb.subarray(1), fb[0]));
+    else if (id === 'TALB' || id === 'TAL') out.album = cleanStr(decodeTextBytes(fb.subarray(1), fb[0]));
+    else if (id === 'TRCK' || id === 'TRK') out.track = parseSlashNum(decodeTextBytes(fb.subarray(1), fb[0]));
+    else if (id === 'TPOS' || id === 'TPA') out.disc = parseSlashNum(decodeTextBytes(fb.subarray(1), fb[0]));
+    offset += hl + size;
+  }
+  return out;
+}
+
+function parseFilenameFallback(file) {
+  const base = file.name.replace(/\.[^/.]+$/, '').replace(/_/g, ' ').trim();
+  let disc = 1, track = null, rest = base;
+  const dm = rest.match(/^(?:cd|disc|d)\s*(\d+)\s*[-._\s]+(\d{1,3})\s*[-._\s]+(.*)$/i);
+  if (dm) {
+    disc = parseInt(dm[1], 10);
+    track = parseInt(dm[2], 10);
+    rest = dm[3].trim();
+  } else {
+    const tm = rest.match(/^(?:track\s*)?[\[\(]?(\d{1,3})[\]\)]?\s*[-._\s]+(.*)$/i);
+    if (tm) {
+      track = parseInt(tm[1], 10);
+      rest = tm[2].trim();
+    }
+  }
+  let artist = '', title = rest || base;
+  const parts = rest.split(/\s+-\s+/);
+  if (parts.length >= 2) {
+    artist = parts[0].trim();
+    title = parts.slice(1).join(' - ').trim();
+  }
+  let album = '';
+  if (file.webkitRelativePath) {
+    const segs = file.webkitRelativePath.split('/');
+    if (segs.length >= 2) album = segs[segs.length - 2].trim();
+  }
+  return { title, artist, album, track, disc };
+}
+
+async function readTrackMetaLite(file) {
+  const fb = parseFilenameFallback(file);
+  let id3 = null;
+  try {
+    const slice = file.slice(0, 262144);
+    const buf = await slice.arrayBuffer();
+    id3 = parseID3v2Lite(buf);
+  } catch (e) {}
+  return {
+    title: (id3 && id3.title) || fb.title || file.name,
+    artist: (id3 && id3.artist) || fb.artist || '',
+    album: (id3 && id3.album) || fb.album || '',
+    track: (id3 && id3.track) || fb.track || null,
+    disc: (id3 && id3.disc) || fb.disc || 1
+  };
+}
+
+function buildLibraryGroups(items) {
+  const albumCounts = {};
+  items.forEach(t => {
+    const key = (t.album || '').trim().toLowerCase();
+    if (key) albumCounts[key] = (albumCounts[key] || 0) + 1;
+  });
+
+  const albumsMap = new Map();
+  const singles = [];
+
+  items.forEach((t, rawIdx) => {
+    const entry = { t, rawIdx };
+    const key = (t.album || '').trim().toLowerCase();
+    if (key && albumCounts[key] >= 2) {
+      if (!albumsMap.has(key)) {
+        albumsMap.set(key, {
+          key: 'alb:' + key,
+          isSingle: false,
+          title: t.album.trim(),
+          artist: t.artist || 'Nhiều nghệ sĩ',
+          entries: []
+        });
+      }
+      const g = albumsMap.get(key);
+      if (g.artist === 'Nhiều nghệ sĩ' && t.artist) g.artist = t.artist;
+      g.entries.push(entry);
+    } else {
+      singles.push(entry);
+    }
+  });
+
+  const groups = Array.from(albumsMap.values()).sort((a, b) => a.title.localeCompare(b.title, 'vi'));
+  groups.forEach(g => {
+    g.entries.sort((a, b) =>
+      ((a.t.disc || 1) - (b.t.disc || 1)) ||
+      ((a.t.track || 9999) - (b.t.track || 9999)) ||
+      a.t.title.localeCompare(b.t.title, 'vi')
+    );
+    if (expandedGroups[g.key] === undefined) expandedGroups[g.key] = true;
+  });
+
+  if (singles.length) {
+    singles.sort((a, b) => a.t.title.localeCompare(b.t.title, 'vi'));
+    const sKey = 'singles:all';
+    if (expandedGroups[sKey] === undefined) expandedGroups[sKey] = true;
+    groups.push({
+      key: sKey,
+      isSingle: true,
+      title: 'Single (Đĩa đơn)',
+      artist: 'Bài lẻ & khác album',
+      entries: singles
+    });
+  }
+
+  playbackOrder = [];
+  groups.forEach(g => g.entries.forEach(e => playbackOrder.push(e.rawIdx)));
+  return groups;
+}
 let isPausedByUser = true;
 let audioCtx = null;
 let isAudioInit = false;
@@ -940,53 +1191,100 @@ function syncUI() {
   document.getElementById('plCountHead').textContent = playlist.length;
 }
 
+function escHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 function renderPlaylist() {
   const listEl = document.getElementById('plList');
   const q = document.getElementById('searchInput').value.trim().toLowerCase();
   listEl.innerHTML = '';
 
-  const filtered = playlist
-    .map((tr, idx) => ({ tr, idx }))
-    .filter(item => !q || item.tr.title.toLowerCase().includes(q));
+  const allGroups = buildLibraryGroups(playlist);
+  const visibleGroups = allGroups
+    .map(g => ({
+      ...g,
+      entries: q ? g.entries.filter(e =>
+        e.t.title.toLowerCase().includes(q) ||
+        (e.t.artist || '').toLowerCase().includes(q) ||
+        (e.t.album || '').toLowerCase().includes(q)
+      ) : g.entries
+    }))
+    .filter(g => g.entries.length > 0);
 
-  if (!filtered.length) {
-    listEl.innerHTML = `<div class="empty-state"><strong>${playlist.length ? 'Không tìm thấy bài phù hợp' : 'Chưa có bài hát nào'}</strong>Bấm nút <b>+ Chọn nhạc</b> ở góc trên để thêm file MP3 / M4A / WAV từ máy.</div>`;
+  if (!visibleGroups.length) {
+    listEl.innerHTML = `<div class="empty-state"><strong>${playlist.length ? 'Không tìm thấy bài phù hợp' : 'Chưa có bài hát nào'}</strong>Bấm nút <b>+ Chọn nhạc</b> ở góc trên để tự động phân nhóm Album / Single và sắp xếp đúng thứ tự track.</div>`;
     return;
   }
 
-  filtered.forEach(({ tr, idx }) => {
-    const row = document.createElement('div');
-    row.className = 'track-row' + (idx === currentIdx ? ' active' : '');
-    row.innerHTML = `
-      <span class="track-idx">${idx === currentIdx && !isPausedByUser ? '♪' : idx + 1}</span>
-      <div class="track-info">
-        <div class="track-title">${tr.title.replace(/</g, '&lt;')}</div>
-        <div class="track-sub">${(tr.sizeMb || '')}</div>
+  visibleGroups.forEach(g => {
+    const card = document.createElement('div');
+    const isExpanded = expandedGroups[g.key] !== false;
+    card.className = 'group-card' + (isExpanded ? '' : ' collapsed');
+
+    const head = document.createElement('div');
+    head.className = 'group-head';
+    head.innerHTML = `
+      <div class="group-meta">
+        <div class="group-title-row">
+          <span class="group-badge${g.isSingle ? ' single' : ''}">${g.isSingle ? 'Single' : 'Album'}</span>
+          <span class="group-name">${escHtml(g.title)}</span>
+        </div>
+        <div class="group-sub">${escHtml(g.artist)} • ${g.entries.length} bài</div>
       </div>
-      <button type="button" class="track-del" title="Xóa khỏi danh sách">×</button>
+      <span class="group-chevron">${isExpanded ? '▾' : '▸'}</span>
     `;
-    row.addEventListener('click', (e) => {
-      if (e.target.closest('.track-del')) {
-        e.stopPropagation();
-        URL.revokeObjectURL(tr.url);
-        playlist.splice(idx, 1);
-        if (currentIdx === idx) {
-          audioEl.pause();
-          audioEl.removeAttribute('src');
-          currentIdx = -1;
-          isPausedByUser = true;
-          document.getElementById('npTitle').textContent = 'Chưa có bài hát';
-          document.getElementById('npSub').textContent = 'Bấm "+ Chọn nhạc" để phát';
-        } else if (idx < currentIdx) {
-          currentIdx -= 1;
-        }
-        syncUI();
-        renderPlaylist();
-        return;
-      }
-      playIndex(idx);
+    head.addEventListener('click', () => {
+      expandedGroups[g.key] = !isExpanded;
+      renderPlaylist();
     });
-    listEl.appendChild(row);
+    card.appendChild(head);
+
+    const tracksWrap = document.createElement('div');
+    tracksWrap.className = 'group-tracks';
+
+    g.entries.forEach(({ t: tr, rawIdx: idx }, pos) => {
+      const row = document.createElement('div');
+      row.className = 'track-row' + (idx === currentIdx ? ' active' : '');
+      const trackLabel = tr.track ? String(tr.track).padStart(2, '0') : String(pos + 1).padStart(2, '0');
+      const subParts = [];
+      if (tr.artist) subParts.push(tr.artist);
+      if (tr.disc && tr.disc > 1) subParts.push('CD' + tr.disc);
+      if (tr.sizeMb) subParts.push(tr.sizeMb);
+      row.innerHTML = `
+        <span class="track-idx">${idx === currentIdx && !isPausedByUser ? '♪' : trackLabel}</span>
+        <div class="track-info">
+          <div class="track-title">${escHtml(tr.title)}</div>
+          <div class="track-sub">${escHtml(subParts.join(' • '))}</div>
+        </div>
+        <button type="button" class="track-del" title="Xóa khỏi danh sách">×</button>
+      `;
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.track-del')) {
+          e.stopPropagation();
+          URL.revokeObjectURL(tr.url);
+          playlist.splice(idx, 1);
+          if (currentIdx === idx) {
+            audioEl.pause();
+            audioEl.removeAttribute('src');
+            currentIdx = -1;
+            isPausedByUser = true;
+            document.getElementById('npTitle').textContent = 'Chưa có bài hát';
+            document.getElementById('npSub').textContent = 'Bấm "+ Chọn nhạc" để phát';
+          } else if (idx < currentIdx) {
+            currentIdx -= 1;
+          }
+          syncUI();
+          renderPlaylist();
+          return;
+        }
+        playIndex(idx);
+      });
+      tracksWrap.appendChild(row);
+    });
+
+    card.appendChild(tracksWrap);
+    listEl.appendChild(card);
   });
 }
 
@@ -1017,8 +1315,8 @@ function updateMediaSession(track) {
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
-      artist: 'Noctune Lite',
-      album: 'Phòng thu',
+      artist: track.artist || 'Noctune Lite',
+      album: track.album || 'Single',
       artwork: art
     });
     navigator.mediaSession.playbackState = isPausedByUser ? 'paused' : 'playing';
@@ -1056,7 +1354,7 @@ function playIndex(idx) {
     showToast('Chạm nút Phát để bắt đầu âm thanh');
   });
   document.getElementById('npTitle').textContent = tr.title;
-  document.getElementById('npSub').textContent = `Noctune Lite • Phòng thu • Bài ${idx + 1}/${playlist.length}`;
+  document.getElementById('npSub').textContent = [tr.artist, tr.album || 'Single', tr.track ? '#' + String(tr.track).padStart(2, '0') : ''].filter(Boolean).join(' • ');
   updateMediaSession(tr);
   syncUI();
   renderPlaylist();
@@ -1064,17 +1362,19 @@ function playIndex(idx) {
 
 function stepTrack(dir) {
   if (!playlist.length) return;
-  if (state.shuffle && playlist.length > 1) {
+  const order = playbackOrder.length === playlist.length ? playbackOrder : playlist.map((_, i) => i);
+  if (state.shuffle && order.length > 1) {
     let next = currentIdx;
-    while (next === currentIdx) next = Math.floor(Math.random() * playlist.length);
+    while (next === currentIdx) next = order[Math.floor(Math.random() * order.length)];
     playIndex(next);
     return;
   }
-  const next = currentIdx + dir;
-  if (next >= 0 && next < playlist.length) {
-    playIndex(next);
+  const pos = order.indexOf(currentIdx);
+  const nextPos = pos === -1 ? 0 : pos + dir;
+  if (nextPos >= 0 && nextPos < order.length) {
+    playIndex(order[nextPos]);
   } else if (state.repeat === 'all') {
-    playIndex(dir > 0 ? 0 : playlist.length - 1);
+    playIndex(dir > 0 ? order[0] : order[order.length - 1]);
   } else {
     isPausedByUser = true;
     syncUI();
@@ -1107,22 +1407,31 @@ function togglePlay() {
 
 // Bind controls
 document.getElementById('pickFilesBtn').addEventListener('click', () => document.getElementById('fileInput').click());
-document.getElementById('fileInput').addEventListener('change', e => {
+document.getElementById('fileInput').addEventListener('change', async e => {
   const files = Array.from(e.target.files || []);
   if (!files.length) return;
-  const startIdx = playlist.length;
-  files.forEach(f => {
-    playlist.push({
-      title: f.name.replace(/\.[^.]+$/, ''),
+  showToast(`Đang đọc thông tin ${files.length} bài...`);
+  const parsed = await Promise.all(files.map(async f => {
+    const meta = await readTrackMetaLite(f);
+    return {
+      title: meta.title,
+      artist: meta.artist,
+      album: meta.album,
+      track: meta.track,
+      disc: meta.disc,
       url: URL.createObjectURL(f),
       sizeMb: (f.size / (1024 * 1024)).toFixed(1) + ' MB'
-    });
-  });
+    };
+  }));
+  playlist.push(...parsed);
   e.target.value = '';
+  const groups = buildLibraryGroups(playlist);
+  const albCnt = groups.filter(g => !g.isSingle).length;
+  const sngCnt = groups.find(g => g.isSingle)?.entries.length || 0;
   syncUI();
   renderPlaylist();
-  showToast(`Đã thêm ${files.length} bài nhạc`);
-  if (currentIdx === -1) playIndex(startIdx);
+  showToast(`Đã thêm ${parsed.length} bài → ${albCnt} Album • ${sngCnt} Single`);
+  if (currentIdx === -1 && playbackOrder.length) playIndex(playbackOrder[0]);
 });
 
 document.getElementById('fsBtn').addEventListener('click', () => {
