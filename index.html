@@ -769,8 +769,8 @@
 
         <div class="tune-row">
           <span class="tune-label">Âm lượng</span>
-          <input type="range" id="volSlider" min="0" max="100" step="1" value="85">
-          <span class="tune-val" id="volVal">85%</span>
+          <input type="range" id="volSlider" min="0" max="150" step="1" value="100">
+          <span class="tune-val" id="volVal">100%</span>
         </div>
         <div class="tune-row">
           <span class="tune-label">Độ vang</span>
@@ -875,7 +875,7 @@ const PRESETS = [
 
 const state = {
   presetId: 'studio',
-  volume: 85,
+  volume: 100,
   reverb: 16,
   room: 1.8,
   bass: 0,
@@ -1347,11 +1347,11 @@ function initAudio() {
   currentIRDur = state.room;
 
   limiterNode = audioCtx.createDynamicsCompressor();
-  limiterNode.threshold.value = -6;
-  limiterNode.knee.value = 12;
-  limiterNode.ratio.value = 8;
-  limiterNode.attack.value = 0.004;
-  limiterNode.release.value = 0.14;
+  limiterNode.threshold.value = -1.2;
+  limiterNode.knee.value = 4;
+  limiterNode.ratio.value = 16;
+  limiterNode.attack.value = 0.002;
+  limiterNode.release.value = 0.10;
 
   masterGain = audioCtx.createGain();
 
@@ -1363,10 +1363,11 @@ function initAudio() {
   lpfNode.connect(convolverNode);
   convolverNode.connect(wetGain);
 
-  dryGain.connect(limiterNode);
-  wetGain.connect(limiterNode);
-  limiterNode.connect(masterGain);
-  masterGain.connect(audioCtx.destination);
+  // Boost volume BEFORE limiter so Bluetooth gets loud, clean output without clipping
+  dryGain.connect(masterGain);
+  wetGain.connect(masterGain);
+  masterGain.connect(limiterNode);
+  limiterNode.connect(audioCtx.destination);
 
   isAudioInit = true;
   applyAudioParams(true);
@@ -1392,12 +1393,12 @@ function applyAudioParams(rebuildIR = false) {
     trebleNode.gain.setTargetAtTime(state.treble, now, tc);
     lpfNode.frequency.setTargetAtTime(state.lpf, now, tc);
     const wet = Math.max(0, Math.min(0.85, state.reverb / 100));
-    dryGain.gain.setTargetAtTime(1 - wet * 0.25, now, tc);
+    dryGain.gain.setTargetAtTime(1 - wet * 0.18, now, tc);
     wetGain.gain.setTargetAtTime(wet * 0.9, now, tc);
   }
 
-  limiterNode.ratio.setTargetAtTime(state.limiterOn ? 8 : 1, now, tc);
-  masterGain.gain.setTargetAtTime(state.volume / 100, now, tc);
+  limiterNode.ratio.setTargetAtTime(state.limiterOn ? 16 : 1, now, tc);
+  masterGain.gain.setTargetAtTime((state.volume / 100) * 1.45, now, tc);
 
   if (rebuildIR && Math.abs(state.room - currentIRDur) >= 0.08) {
     convolverNode.buffer = buildImpulse(state.room);
