@@ -406,10 +406,57 @@
     text-overflow: ellipsis;
   }
 
+  .group-art {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: #1b243b;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .group-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .group-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .group-play-btn {
+    border: 1px solid rgba(237, 208, 116, 0.45);
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-radius: 99px;
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .group-play-btn:active {
+    transform: scale(0.95);
+  }
+
   .group-chevron {
     font-size: 11px;
     color: var(--muted);
     flex-shrink: 0;
+    padding: 2px;
   }
 
   .group-tracks {
@@ -516,6 +563,27 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+  }
+
+  .np-art {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    background: #182136;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+  }
+
+  .np-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
   }
 
   .np-meta {
@@ -759,6 +827,7 @@
   <!-- PLAYER BAR -->
   <footer class="player-bar">
     <div class="np-row">
+      <div class="np-art" id="npArt">🎵</div>
       <div class="np-meta">
         <div class="np-title" id="npTitle">Chưa có bài hát</div>
         <div class="np-sub" id="npSub">Bấm "+ Chọn nhạc" để phát (mặc định Phòng thu vang nhẹ)</div>
@@ -883,6 +952,36 @@ function parseID3v2Lite(buffer) {
     else if (id === 'TALB' || id === 'TAL') out.album = cleanStr(decodeTextBytes(fb.subarray(1), fb[0]));
     else if (id === 'TRCK' || id === 'TRK') out.track = parseSlashNum(decodeTextBytes(fb.subarray(1), fb[0]));
     else if (id === 'TPOS' || id === 'TPA') out.disc = parseSlashNum(decodeTextBytes(fb.subarray(1), fb[0]));
+    else if ((id === 'APIC' || id === 'PIC') && !out.coverBlob && fb.length > 16) {
+      try {
+        const enc = fb[0];
+        let p = 1;
+        let mime = 'image/jpeg';
+        if (id === 'APIC') {
+          let me = p;
+          while (me < fb.length && fb[me] !== 0) me++;
+          mime = new TextDecoder('iso-8859-1').decode(fb.subarray(p, me)) || 'image/jpeg';
+          p = me + 2;
+        } else {
+          mime = String.fromCharCode(fb[1], fb[2], fb[3]).toLowerCase() === 'png' ? 'image/png' : 'image/jpeg';
+          p = 5;
+        }
+        if (enc === 1 || enc === 2) {
+          while (p + 1 < fb.length && !(fb[p] === 0 && fb[p + 1] === 0)) p += 2;
+          p += 2;
+        } else {
+          while (p < fb.length && fb[p] !== 0) p += 1;
+          p += 1;
+        }
+        if (p < fb.length) {
+          const imgBytes = fb.subarray(p);
+          if (imgBytes.length > 256) {
+            out.coverMime = mime.startsWith('image/') ? mime : 'image/jpeg';
+            out.coverBlob = new Blob([imgBytes], { type: out.coverMime });
+          }
+        }
+      } catch (e) {}
+    }
     offset += hl + size;
   }
   return out;
@@ -921,17 +1020,196 @@ async function readTrackMetaLite(file) {
   const fb = parseFilenameFallback(file);
   let id3 = null;
   try {
-    const slice = file.slice(0, 262144);
-    const buf = await slice.arrayBuffer();
+    const hdrBuf = await file.slice(0, 10).arrayBuffer();
+    let readLen = 262144;
+    if (hdrBuf.byteLength === 10) {
+      const hv = new DataView(hdrBuf);
+      if (hv.getUint8(0) === 0x49 && hv.getUint8(1) === 0x44 && hv.getUint8(2) === 0x33) {
+        const tagSz = synchsafeToInt(hv.getUint8(6), hv.getUint8(7), hv.getUint8(8), hv.getUint8(9));
+        readLen = Math.min(2097152, Math.max(262144, 10 + tagSz));
+      }
+    }
+    const buf = await file.slice(0, readLen).arrayBuffer();
     id3 = parseID3v2Lite(buf);
   } catch (e) {}
+  const coverBlob = (id3 && id3.coverBlob) || null;
+  const coverUrl = coverBlob ? URL.createObjectURL(coverBlob) : null;
   return {
     title: (id3 && id3.title) || fb.title || file.name,
     artist: (id3 && id3.artist) || fb.artist || '',
     album: (id3 && id3.album) || fb.album || '',
     track: (id3 && id3.track) || fb.track || null,
-    disc: (id3 && id3.disc) || fb.disc || 1
+    disc: (id3 && id3.disc) || fb.disc || 1,
+    coverBlob,
+    coverMime: (id3 && id3.coverMime) || 'image/jpeg',
+    coverUrl
   };
+}
+
+const DB_NAME = 'noctune_lite_db';
+const DB_VER = 1;
+const STORE_TRACKS = 'tracks';
+const LS_LAST_KEY = 'noctune_lite_last_v1';
+let dbPromise = null;
+let lastSaveTimer = 0;
+
+function openLiteDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise(resolve => {
+    if (!('indexedDB' in window)) return resolve(null);
+    try {
+      const req = indexedDB.open(DB_NAME, DB_VER);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_TRACKS)) {
+          db.createObjectStore(STORE_TRACKS, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch (e) { resolve(null); }
+  });
+  return dbPromise;
+}
+
+async function dbPutTrack(rec) {
+  try {
+    const db = await openLiteDB();
+    if (!db) return;
+    await new Promise(resolve => {
+      const tx = db.transaction(STORE_TRACKS, 'readwrite');
+      tx.objectStore(STORE_TRACKS).put(rec);
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  } catch (e) {}
+}
+
+async function dbDeleteTrack(id) {
+  try {
+    const db = await openLiteDB();
+    if (!db) return;
+    await new Promise(resolve => {
+      const tx = db.transaction(STORE_TRACKS, 'readwrite');
+      tx.objectStore(STORE_TRACKS).delete(id);
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  } catch (e) {}
+}
+
+async function dbClearTracks() {
+  try {
+    const db = await openLiteDB();
+    if (!db) return;
+    await new Promise(resolve => {
+      const tx = db.transaction(STORE_TRACKS, 'readwrite');
+      tx.objectStore(STORE_TRACKS).clear();
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  } catch (e) {}
+}
+
+function saveLastPlayed(trackId, timeSec) {
+  try {
+    if (!trackId) { localStorage.removeItem(LS_LAST_KEY); return; }
+    localStorage.setItem(LS_LAST_KEY, JSON.stringify({ id: trackId, t: Math.max(0, Number(timeSec) || 0) }));
+  } catch (e) {}
+}
+
+function getLastPlayed() {
+  try {
+    const raw = localStorage.getItem(LS_LAST_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+
+function getEffectiveCover(tr) {
+  if (!tr) return { url: null, mime: 'image/jpeg' };
+  if (tr.coverUrl) return { url: tr.coverUrl, mime: tr.coverMime || 'image/jpeg' };
+  const albKey = (tr.album || '').trim().toLowerCase();
+  if (albKey) {
+    const peer = playlist.find(x => (x.album || '').trim().toLowerCase() === albKey && x.coverUrl);
+    if (peer) return { url: peer.coverUrl, mime: peer.coverMime || 'image/jpeg' };
+  }
+  return { url: null, mime: 'image/jpeg' };
+}
+
+function updateNowPlayingUI(tr) {
+  const titleEl = document.getElementById('npTitle');
+  const subEl = document.getElementById('npSub');
+  const artEl = document.getElementById('npArt');
+  if (!tr) {
+    titleEl.textContent = 'Chưa có bài hát';
+    subEl.textContent = 'Bấm "+ Chọn nhạc" để phát (mặc định Phòng thu vang nhẹ)';
+    if (artEl) artEl.innerHTML = '🎵';
+    return;
+  }
+  titleEl.textContent = tr.title;
+  subEl.textContent = [tr.artist, tr.album || 'Single', tr.track ? '#' + String(tr.track).padStart(2, '0') : ''].filter(Boolean).join(' • ');
+  if (artEl) {
+    const cov = getEffectiveCover(tr);
+    artEl.innerHTML = cov.url ? `<img src="${cov.url}" alt="">` : '🎵';
+  }
+}
+
+async function restoreLibraryFromDB() {
+  try {
+    const db = await openLiteDB();
+    if (!db) return;
+    const rows = await new Promise(resolve => {
+      const tx = db.transaction(STORE_TRACKS, 'readonly');
+      const req = tx.objectStore(STORE_TRACKS).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+    if (!rows.length) return;
+    rows.sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+    playlist = rows.map(r => ({
+      id: r.id,
+      title: r.title,
+      artist: r.artist || '',
+      album: r.album || '',
+      track: r.track || null,
+      disc: r.disc || 1,
+      sizeMb: r.sizeMb || '',
+      coverMime: r.coverMime || 'image/jpeg',
+      coverUrl: r.coverBlob ? URL.createObjectURL(r.coverBlob) : null,
+      url: r.fileBlob ? URL.createObjectURL(r.fileBlob) : ''
+    })).filter(x => x.url);
+    buildLibraryGroups(playlist);
+    syncUI();
+    renderPlaylist();
+
+    const last = getLastPlayed();
+    if (last && last.id) {
+      const idx = playlist.findIndex(x => x.id === last.id);
+      if (idx !== -1) {
+        currentIdx = idx;
+        const tr = playlist[idx];
+        audioEl.src = tr.url;
+        const restoreTime = Number(last.t) || 0;
+        if (restoreTime > 0) {
+          const onMeta = () => {
+            audioEl.removeEventListener('loadedmetadata', onMeta);
+            if (isFinite(audioEl.duration) && restoreTime < audioEl.duration - 1) {
+              audioEl.currentTime = restoreTime;
+              document.getElementById('curTime').textContent = fmtTime(restoreTime);
+              seekBar.value = Math.round((restoreTime / audioEl.duration) * 1000);
+            }
+            syncMediaPosition(true);
+          };
+          audioEl.addEventListener('loadedmetadata', onMeta);
+        }
+        updateNowPlayingUI(tr);
+        updateMediaSession(tr);
+        syncUI();
+        renderPlaylist();
+      }
+    }
+    showToast(`Đã khôi phục ${playlist.length} bài đã lưu`);
+  } catch (e) {}
 }
 
 function buildLibraryGroups(items) {
@@ -954,11 +1232,13 @@ function buildLibraryGroups(items) {
           isSingle: false,
           title: t.album.trim(),
           artist: t.artist || 'Nhiều nghệ sĩ',
+          coverUrl: t.coverUrl || null,
           entries: []
         });
       }
       const g = albumsMap.get(key);
       if (g.artist === 'Nhiều nghệ sĩ' && t.artist) g.artist = t.artist;
+      if (!g.coverUrl && t.coverUrl) g.coverUrl = t.coverUrl;
       g.entries.push(entry);
     } else {
       singles.push(entry);
@@ -1224,7 +1504,9 @@ function renderPlaylist() {
 
     const head = document.createElement('div');
     head.className = 'group-head';
+    const grpCover = g.coverUrl || g.entries.find(e => e.t.coverUrl)?.t.coverUrl || null;
     head.innerHTML = `
+      <div class="group-art">${grpCover ? `<img src="${grpCover}" alt="">` : (g.isSingle ? '🎵' : '💿')}</div>
       <div class="group-meta">
         <div class="group-title-row">
           <span class="group-badge${g.isSingle ? ' single' : ''}">${g.isSingle ? 'Single' : 'Album'}</span>
@@ -1232,9 +1514,21 @@ function renderPlaylist() {
         </div>
         <div class="group-sub">${escHtml(g.artist)} • ${g.entries.length} bài</div>
       </div>
-      <span class="group-chevron">${isExpanded ? '▾' : '▸'}</span>
+      <div class="group-actions">
+        <button type="button" class="group-play-btn" title="Phát từ đầu theo đúng thứ tự">▶ Phát</button>
+        <span class="group-chevron">${isExpanded ? '▾' : '▸'}</span>
+      </div>
     `;
-    head.addEventListener('click', () => {
+    head.addEventListener('click', (e) => {
+      if (e.target.closest('.group-play-btn')) {
+        e.stopPropagation();
+        if (g.entries.length) {
+          state.shuffle = false;
+          playIndex(g.entries[0].rawIdx);
+          showToast(`Đang phát ${g.isSingle ? 'Single' : 'Album'}: ${g.title}`);
+        }
+        return;
+      }
       expandedGroups[g.key] = !isExpanded;
       renderPlaylist();
     });
@@ -1263,14 +1557,16 @@ function renderPlaylist() {
         if (e.target.closest('.track-del')) {
           e.stopPropagation();
           URL.revokeObjectURL(tr.url);
+          if (tr.coverUrl) URL.revokeObjectURL(tr.coverUrl);
+          if (tr.id) dbDeleteTrack(tr.id);
           playlist.splice(idx, 1);
           if (currentIdx === idx) {
             audioEl.pause();
             audioEl.removeAttribute('src');
             currentIdx = -1;
             isPausedByUser = true;
-            document.getElementById('npTitle').textContent = 'Chưa có bài hát';
-            document.getElementById('npSub').textContent = 'Bấm "+ Chọn nhạc" để phát';
+            saveLastPlayed(null, 0);
+            updateNowPlayingUI(null);
           } else if (idx < currentIdx) {
             currentIdx -= 1;
           }
@@ -1306,12 +1602,15 @@ function syncMediaPosition(force = false) {
 function updateMediaSession(track) {
   if (!('mediaSession' in navigator) || !track) return;
   const safeSet = (a, fn) => { try { navigator.mediaSession.setActionHandler(a, fn); } catch (e) {} };
-  const art = (location.protocol === 'https:' || location.protocol === 'http:')
-    ? [
-        { src: './icon-192.png', sizes: '192x192', type: 'image/png' },
-        { src: './icon-512.png', sizes: '512x512', type: 'image/png' }
-      ]
-    : [];
+  const cov = getEffectiveCover(track);
+  const art = cov.url
+    ? [{ src: cov.url, sizes: '512x512', type: cov.mime || 'image/jpeg' }]
+    : ((location.protocol === 'https:' || location.protocol === 'http:')
+      ? [
+          { src: './icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: './icon-512.png', sizes: '512x512', type: 'image/png' }
+        ]
+      : []);
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
@@ -1353,8 +1652,8 @@ function playIndex(idx) {
     syncUI();
     showToast('Chạm nút Phát để bắt đầu âm thanh');
   });
-  document.getElementById('npTitle').textContent = tr.title;
-  document.getElementById('npSub').textContent = [tr.artist, tr.album || 'Single', tr.track ? '#' + String(tr.track).padStart(2, '0') : ''].filter(Boolean).join(' • ');
+  updateNowPlayingUI(tr);
+  saveLastPlayed(tr.id, 0);
   updateMediaSession(tr);
   syncUI();
   renderPlaylist();
@@ -1413,14 +1712,32 @@ document.getElementById('fileInput').addEventListener('change', async e => {
   showToast(`Đang đọc thông tin ${files.length} bài...`);
   const parsed = await Promise.all(files.map(async f => {
     const meta = await readTrackMetaLite(f);
-    return {
+    const id = 'trk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+    const sizeMb = (f.size / (1024 * 1024)).toFixed(1) + ' MB';
+    dbPutTrack({
+      id,
       title: meta.title,
       artist: meta.artist,
       album: meta.album,
       track: meta.track,
       disc: meta.disc,
-      url: URL.createObjectURL(f),
-      sizeMb: (f.size / (1024 * 1024)).toFixed(1) + ' MB'
+      sizeMb,
+      coverMime: meta.coverMime || 'image/jpeg',
+      coverBlob: meta.coverBlob || null,
+      fileBlob: f,
+      addedAt: Date.now()
+    });
+    return {
+      id,
+      title: meta.title,
+      artist: meta.artist,
+      album: meta.album,
+      track: meta.track,
+      disc: meta.disc,
+      sizeMb,
+      coverMime: meta.coverMime || 'image/jpeg',
+      coverUrl: meta.coverUrl || null,
+      url: URL.createObjectURL(f)
     };
   }));
   playlist.push(...parsed);
@@ -1503,16 +1820,21 @@ document.getElementById('repeatBtn').addEventListener('click', () => {
 
 document.getElementById('searchInput').addEventListener('input', renderPlaylist);
 document.getElementById('clearPlBtn').addEventListener('click', () => {
-  playlist.forEach(t => URL.revokeObjectURL(t.url));
+  playlist.forEach(t => {
+    URL.revokeObjectURL(t.url);
+    if (t.coverUrl) URL.revokeObjectURL(t.coverUrl);
+  });
   playlist = [];
   currentIdx = -1;
   audioEl.pause();
   audioEl.removeAttribute('src');
   isPausedByUser = true;
-  document.getElementById('npTitle').textContent = 'Chưa có bài hát';
-  document.getElementById('npSub').textContent = 'Bấm "+ Chọn nhạc" để phát';
+  dbClearTracks();
+  saveLastPlayed(null, 0);
+  updateNowPlayingUI(null);
   syncUI();
   renderPlaylist();
+  showToast('Đã xóa danh sách và bộ nhớ đã lưu');
 });
 
 const seekBar = document.getElementById('seekBar');
@@ -1552,6 +1874,11 @@ audioEl.addEventListener('timeupdate', () => {
     document.getElementById('durTime').textContent = fmtTime(audioEl.duration);
   }
   syncMediaPosition(false);
+  const nowSave = Date.now();
+  if (currentIdx !== -1 && playlist[currentIdx] && nowSave - lastSaveTimer > 2000) {
+    lastSaveTimer = nowSave;
+    saveLastPlayed(playlist[currentIdx].id, audioEl.currentTime);
+  }
 });
 audioEl.addEventListener('loadedmetadata', () => {
   document.getElementById('durTime').textContent = fmtTime(audioEl.duration);
@@ -1576,6 +1903,7 @@ document.addEventListener('visibilitychange', () => {
 renderPresets();
 syncUI();
 renderPlaylist();
+restoreLibraryFromDB();
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   window.addEventListener('load', () => {
